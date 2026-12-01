@@ -93,6 +93,30 @@ It now raises `ImportError` only for names the extension actually provides
 `AttributeError` otherwise, which is what the attribute protocol requires.
 `tests/test_package_import.py` pins this, including the probe case.
 
+## import lunus crashed after import gemmi
+
+Where cctbx is the pip wheel (`cctbx-base`), `import gemmi` followed by
+`import lunus` — or by `import lunus.sf`, which imports it — segfaulted in
+`boost_python_meta_ext.platform_info()`. `import lunus` loaded cctbx's Boost
+layer every time, to try for `lunus_ext`, even though lunus.sf and lunus.md
+never use it. The wheel ships its own libstdc++ (6.0.34, under
+`cctbx_base.libs/`) while gemmi uses the system one (6.0.33), and libstdc++'s
+locale facet ids are process-wide unique symbols: with gemmi's copy loaded
+first, and locally, the wheel's first stream output looked up a wrong facet.
+Importing torch first hid it (torch's global-deps load makes the system
+libstdc++ global, transitively), which
+is why the test suite, whose conftest imports torch before gemmi, never saw
+it, and why scripts had to import lunus before gemmi.
+
+The extension now loads on first use of one of its names, and `import lunus`
+makes the system libstdc++ global, as torch does, so that the wheel's copy
+binds to it consistently. The second half is needed: loading lazily alone
+turned lunus, then gemmi, then cctbx — which worked, because the eager load
+had put the wheel's copy in first — into the same crash. Both orders are
+pinned in `tests/test_package_import.py`, in fresh interpreters without
+torch. gemmi then cctbx with neither lunus nor torch imported first still
+crashes; that is the wheel's.
+
 ## Notes
 
 Two of these — the uninitialised rows and the `chunk=` divisor — were reachable

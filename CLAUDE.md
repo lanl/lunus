@@ -73,7 +73,7 @@ DIALS/DXTBX experiment JSON files supply per-image geometry; the deck points at 
 
 ## Python layer
 
-`lunus/__init__.py` imports the Boost extension (`lunus_ext`) into the package namespace. The extension wraps three classes:
+`lunus/__init__.py` imports the Boost extension (`lunus_ext`) into the package namespace on first use of one of its names. The extension wraps three classes:
 
 - `Process` — the image→lattice integration pipeline (`set_image`, `set_amatrix`, `set_xvectors`, `LunusProcimlt`, `get_lattice`, `write_as_vtk`/`_hkl`/`_cube`/`_lat`, `divide_by_counts`).
 - `LunusDIFFIMAGE` — single-image filters (`LunusPunchim`, `LunusWindim`, `LunusThrshim`, `LunusPolarim`, …).
@@ -97,7 +97,7 @@ Most of these detect MPI by checking `'OMPI_COMM_WORLD_SIZE' in os.environ` and 
 
 A PyTorch implementation of a **gemmi-like** engine: differentiable density → symmetrize → FFT → F(hkl) with respect to atomic coordinates. Gemmi-like rather than a clone — the density cutoff is tapered smoothly rather than truncated hard, so that the autograd gradient agrees with the true one (a hard cutoff is differentiable almost everywhere; the taper is an accuracy measure, not what makes the method differentiable), and the dominant source of the (measured, understood) difference from gemmi is the cutoff radius convention, not the taper. See `docs/design.md`.
 
-It installs as an ordinary Python package (`pip install -e ".[sf]"`, or via pixi — see the repo-root `pyproject.toml`, which packages the pure-Python tree only and leaves the SCons/libtbx builds untouched). The public API resolves lazily from the package root, so `from lunus.sf import structure_factors_batch` works and a bare `import lunus.sf` does not import torch. Working from a clone with the repository root on `sys.path` also works. Only `xtraj.py` and the cctbx-based tools in `tools/` require cctbx; the rest needs numpy and torch alone. `lunus/__init__.py` imports the `lunus_ext` Boost extension inside a try/except with a PEP 562 `__getattr__` fallback specifically so that stays true, and so `lunus.md` (pure Python) is importable without a cctbx module build. Code that needs `Process`/`LunusDIFFIMAGE` still fails loudly, at first use.
+It installs as an ordinary Python package (`pip install -e ".[sf]"`, or via pixi — see the repo-root `pyproject.toml`, which packages the pure-Python tree only and leaves the SCons/libtbx builds untouched). The public API resolves lazily from the package root, so `from lunus.sf import structure_factors_batch` works and a bare `import lunus.sf` does not import torch. Working from a clone with the repository root on `sys.path` also works. Only `xtraj.py` and the cctbx-based tools in `tools/` require cctbx; the rest needs numpy and torch alone. `lunus/__init__.py` loads the `lunus_ext` Boost extension on first use of one of its names (PEP 562 `__getattr__`, inside a try/except) specifically so that stays true — `import lunus` never loads cctbx, whose pip wheel crashes when gemmi was imported first — and so `lunus.md` (pure Python) is importable without a cctbx module build. Code that needs `Process`/`LunusDIFFIMAGE` still fails loudly, at first use.
 
 Layout: library modules at the top level; `tests/` (pytest, `python -m pytest tests/ -q`), `tools/`, `examples/`, `docs/`. See `lunus/sf/README.md` for the module-by-module table, `docs/design.md` for where it matches gemmi and where it deliberately does not, and `docs/performance.md` for benchmarks.
 

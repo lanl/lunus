@@ -65,6 +65,17 @@ def test_extension_names_resolve_when_built(name):
     assert getattr(lunus, name) is not None
 
 
+@pytest.mark.skipif(not HAVE_EXT, reason="lunus_ext is not built here")
+def test_ext_names_cover_the_extension():
+    """Only names in _EXT_NAMES (or starting with Lunus) load the extension,
+    so a name lunus_ext.cpp adds without adding it there is unreachable from
+    `lunus` until something else happens to load it."""
+    public = {k for k in dir(lunus.ext) if not k.startswith("_")}
+    missing = {k for k in public
+               if k not in lunus._EXT_NAMES and not k.startswith("Lunus")}
+    assert not missing, "add %s to lunus._EXT_NAMES" % sorted(missing)
+
+
 def test_sf_public_api_is_importable():
     """The names README advertises must actually resolve from the package
     root, not just from their submodules."""
@@ -159,8 +170,12 @@ def test_import_leaves_dlopen_flags_unchanged(boost):
     "leaky_stub" replaces it with one that always leaks, so the regression is
     caught without cctbx too.
     """
+    # `lunus.ext` is looked up BEFORE the flags are read again: the extension
+    # loads on first use, not at `import lunus`, so reading them straight
+    # after the import would not exercise the load at all.
     code = ("import sys; before = sys.getdlopenflags(); import lunus; "
-            "print(before, sys.getdlopenflags(), lunus.ext is not None)")
+            "have_ext = lunus.ext is not None; "
+            "print(before, sys.getdlopenflags(), have_ext)")
     if boost == "leaky_stub":
         code = LEAKY_BOOST_ADAPTBX + code
     out = run_in_fresh_interpreter(code)
@@ -169,3 +184,44 @@ def test_import_leaves_dlopen_flags_unchanged(boost):
     assert after == before, (
         "import lunus changed the dlopen flags from %#x to %#x (lunus_ext built: %s); "
         "RTLD_GLOBAL left set breaks torch.compile" % (int(before), int(after), have_ext))
+
+
+def test_import_does_not_load_cctbx():
+    """`import lunus` (and lunus.sf, lunus.md) must not load cctbx's Boost
+    layer: the extension loads on first use of one of its names. Loading it
+    at import crashed every script that imported gemmi first, where cctbx is
+    the pip wheel (see lunus/__init__.py and the next test)."""
+    out = run_in_fresh_interpreter(
+        "import sys; import lunus, lunus.sf, lunus.md.units; "
+        "print('boost_adaptbx' in sys.modules, 'lunus_ext' in sys.modules)")
+    assert out.stdout.splitlines()[-1] == "False False"
+
+
+# Imports cctbx's Boost layer and uses it, where cctbx is installed.
+USE_CCTBX = """
+try:
+    from cctbx.array_family import flex
+except ImportError:
+    pass
+else:
+    import iotbx.pdb
+    assert flex.double([1, 2]).as_numpy_array().sum() == 3
+"""
+
+
+@pytest.mark.parametrize("order", ["gemmi_lunus_cctbx", "lunus_gemmi_cctbx"])
+def test_gemmi_and_cctbx_in_either_order_do_not_crash(order):
+    """gemmi and lunus.sf, then cctbx, in a fresh interpreter with no torch
+    imported first (torch makes the system libstdc++ global, which hides
+    this). With the pip cctbx-base wheel, whose own libstdc++ meets gemmi's
+    system one, gemmi before lunus used to segfault in boost_python_meta_ext
+    (`import lunus` loaded cctbx's Boost layer); lunus, then gemmi, then
+    cctbx would segfault the same way if lunus only stopped loading it. Without
+    gemmi it is skipped; without cctbx only the imports are checked."""
+    pytest.importorskip("gemmi")
+    imports = {"gemmi_lunus_cctbx": "import gemmi; import lunus.sf, lunus.md.units\n",
+               "lunus_gemmi_cctbx": "import lunus.sf, lunus.md.units; import gemmi\n"}
+    out = run_in_fresh_interpreter(
+        "import sys\n" + imports[order] + "assert 'torch' not in sys.modules\n"
+        + USE_CCTBX + "print('ok')")
+    assert out.stdout.splitlines()[-1] == "ok"
