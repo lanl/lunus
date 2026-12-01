@@ -50,9 +50,11 @@ from conda-forge, and `elements.py` needs only one of gemmi *or* cctbx.
 
 numpy and torch for the core; **cctbx only for `xtraj.py` and the comparison
 tools**; gemmi (or cctbx) for the scattering coefficients, and gemmi for the
-parity checks. `lunus/__init__.py` imports the `lunus_ext` Boost extension
-inside a `try/except` precisely so this stays true — code that genuinely needs
-`Process` or `LunusDIFFIMAGE` still fails loudly, at first use.
+parity checks. `lunus/__init__.py` loads the `lunus_ext` Boost extension
+only when one of its names is first used, inside a `try/except`, precisely so
+this stays true — code that genuinely needs `Process` or `LunusDIFFIMAGE`
+still fails loudly, at first use. `import lunus` therefore never loads cctbx,
+and gemmi may be imported before or after it (see `docs/bugfixes.md`).
 
 ## Importing
 
