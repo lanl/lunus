@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Regenerate mask_spheres.SPHERE_FIT_TABLE: the five-Gaussian fit of the
-soft sphere for every radius the default united-atom table and element
-fallback produce, at offset 0 and the default edge. Prints the Python
+soft sphere for every radius the default united-atom table (its hydrogen
+sizes, H_SIGMA, included) and element fallback produce, at offset 0 and the default edge. Prints the Python
 literal to paste over the table in lunus/sf/mask_spheres.py.
 
     PYTHONPATH=<repo root> python lunus/sf/tools/fit_sphere_table.py > table.txt
@@ -18,6 +18,7 @@ ELEMENTS = ["H", "C", "N", "O", "S", "P", "F", "Cl", "Br", "I", "Se", "Na", "K",
 
 def main():
     radii = set(round(0.5 * s, 3) for s in ms.SIGMA_UA.values())
+    radii |= {round(0.5 * s, 3) for s in ms.H_SIGMA.values() if s > 0}
     radii |= {round(0.5 * ms.lj_sigma("", "", e, by_element=True), 3) for e in ELEMENTS}
     print("SPHERE_FIT_TABLE = {")
     for r in sorted(radii):

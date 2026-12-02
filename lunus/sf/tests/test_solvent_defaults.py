@@ -8,7 +8,7 @@ elements, and refuses -- naming both fixes -- when it has been told nothing:
 the electron density, which measured worst, is never a silent fallback and
 has to be asked for as mask_source="density". cutoff=None is the sphere
 field's measured fixed level, mask_spheres.sphere_level (1.0 without
-hydrogens, 1.0 + 0.89 h or 1.0 + 1.17 h with them), and an error for the
+hydrogens, 1.0 + 0.75 h or 1.0 + 1.17 h with them), and an error for the
 atom-presence field and the density until calibrate() sets it.
 
 The kernels set_atoms() builds must be exactly the ones a caller would build
@@ -338,7 +338,7 @@ def test_cutoff_none_is_the_fixed_level_for_spheres_without_hydrogens():
 
 def test_sphere_level_is_the_hydrogen_fraction_rule():
     assert sphere_level(10, 0) == sphere_level(10, 0, by_element=True) == SPHERE_LEVEL_FIXED == 1.0
-    assert sphere_level(8, 2) == 1.0 + 0.89 * 2 / 8
+    assert sphere_level(8, 2) == 1.0 + 0.75 * 2 / 8
     assert sphere_level(8, 2, by_element=True) == 1.0 + 1.17 * 2 / 8
     for bad in ((0, 0), (4, 5), (4, -1)):
         with pytest.raises(ValueError):
@@ -347,13 +347,13 @@ def test_sphere_level_is_the_hydrogen_fraction_rule():
 
 @pytest.mark.parametrize("names", [True, False])
 def test_cutoff_none_with_hydrogens_is_the_hydrogen_fraction_level(names):
-    """No calibration needed with hydrogens: ua radii at 1.0 + 0.89 h,
+    """No calibration needed with hydrogens: ua radii at 1.0 + 0.75 h,
     element radii at 1.0 + 1.17 h, taper half the level, and the mask is the
     one an explicit cutoff of that level gives, bit for bit."""
     s = named_system(with_h=True)
     n, n_h = len(s["elements"]), sum(e == "H" for e in s["elements"])
     assert 0 < n_h < n
-    level = 1.0 + (0.89 if names else 1.17) * n_h / n
+    level = 1.0 + (0.75 if names else 1.17) * n_h / n
     model = told(SolventModel(**QUIET), s, names=names)
     assert model.threshold("spheres") == (level, 0.5 * level)
     explicit = told(SolventModel(cutoff=level, taper_width=0.5 * level, **QUIET), s, names=names)
@@ -496,7 +496,9 @@ def test_names_give_the_label_radii_on_a_model_with_hydrogens():
     with_h = {k for k, h in zip(ri, is_h) if h}
     in_h_residue = np.array([k in with_h for k in ri])
     whole = mask_spheres.sphere_radii_from_names(elements, an, rn)
-    assert np.array_equal(whole[in_h_residue], want[in_h_residue])
+    # the heavy atoms; the hydrogens themselves are typed by name only with
+    # residue_ids, so without them they keep the untyped 2.42 A
+    assert np.array_equal(whole[in_h_residue & ~is_h], want[in_h_residue & ~is_h])
 
     keep = ~is_h
     sub = [list(np.asarray(x, dtype=object)[keep]) for x in (labels, elements, an, rn)]
@@ -642,5 +644,5 @@ def test_library_and_tool_give_the_same_level_on_a_model_with_hydrogens(by_eleme
     n_h = sum(mask_spheres.is_hydrogen(e) for e in elements)
     assert n_h > 1000
     assert model.threshold("spheres") == (tool, 0.5 * tool)
-    assert tool == 1.0 + (1.17 if by_element else 0.89) * n_h / len(elements)
+    assert tool == 1.0 + (1.17 if by_element else 0.75) * n_h / len(elements)
     assert ("element" if by_element else "ua") + " radii" in why

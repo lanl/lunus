@@ -66,12 +66,13 @@ already makes that subtraction, which is why it is the target.
 THE SPHERE FIELD HAS NO CALIBRATION BY DEFAULT, since 2026-11-10 for models
 without hydrogens and 2026-11-22 for models with them: --mask-level auto
 (the default) cuts it at a fixed level, 1.0 sphere overlaps without
-hydrogens and 1.0 + 0.89 h with them (h the hydrogen fraction; 1.0 + 1.17 h
-with --sphere-radii element). Without hydrogens that is where the
-calibration lands anyway; with them the rule can sit above the calibrated
-level (by 0.12-0.24 on partly protonated models, 1.407 against 1.195 on 7FPV
-at 3 A), but on 1,000+ entries and a 1.5-1.8 A hold-out it ties calibration
-in R-free in the median, with no search and no gemmi target
+hydrogens and 1.0 + 0.75 h with them (h the hydrogen fraction, the
+hydrogens typed by heavy atom since 2026-12-02; 1.0 + 1.17 h with
+--sphere-radii element). Without hydrogens that is where the calibration
+lands anyway; with them the rule can sit above the calibrated level (by
+0.11-0.20 on partly protonated models), but on 1,000+ entries and a 1.5-1.8 A
+hold-out it ties calibration in R-free in the median, with no search and no
+gemmi target
 (mask_level_rule has the numbers). Still calibrated as below: the atoms and density sources, --target-occupancy, and
 a sphere field built with any of --sphere-offset, --sphere-edge,
 --mask-blur or --taper-frac away from its default. --mask-level calibrate
@@ -919,7 +920,7 @@ protein_blur_arg = keyword_or_number_arg("auto", "--protein-blur", "A^2", allow_
 MASK_LEVEL_DEFAULT = "auto"
 from lunus.sf.mask_spheres import SPHERE_LEVEL_FIXED as MASK_LEVEL_FIXED  # noqa: E402
 from lunus.sf.mask_spheres import (  # noqa: E402
-    SPHERE_LEVEL_H_SLOPE_ELEMENT, SPHERE_LEVEL_H_SLOPE_UA)
+    H_SIGMA, SPHERE_LEVEL_H_SLOPE_ELEMENT, SPHERE_LEVEL_H_SLOPE_UA)
 # the mask sources a fixed level can cut, with its unit and the field's name
 MASK_LEVEL_UNITS = {"spheres": "sphere overlaps", "atoms": "atoms/A^3"}
 MASK_LEVEL_FIELDS = {"spheres": "sphere field", "atoms": "atom field"}
@@ -941,8 +942,9 @@ def mask_level_rule(setting, mask, mask_source, elements, target_occupancy,
     the sphere field only: mask_spheres.sphere_level, from the hydrogen
     fraction h of the model as selected (`elements`, every atom counted) and
     the radius table (by_element: --sphere-radii element) -- 1.0 without
-    hydrogens, 1.0 + 0.89 h for united-atom radii, 1.0 + 1.17 h for element
-    radii. The atom field and the density are calibrated.
+    hydrogens, 1.0 + 0.75 h for united-atom radii (hydrogens typed by heavy
+    atom, mask_spheres.H_SIGMA), 1.0 + 1.17 h for element radii. The atom
+    field and the density are calibrated.
 
     Measured against calibration (binned R-free gap to mmtbx, medians;
     "worse" is worse than calibration by more than 0.001):
@@ -960,12 +962,12 @@ def mask_level_rule(setting, mask, mask_source, elements, target_occupancy,
       sphere of its own and its residue's sp3 carbons go bare, which packs
       the field deeper. Both slopes were fitted on 92 models (SW40, 2.6-3.0
       and 1.8-2.6 A) with the level held at 1.0 at h = 0, and tested on a
-      hold-out of 39 at 1.5-1.8 A. United-atom 1.0 + 0.89 h: -0.0015
-      (calibrated -0.0016), 8 of 92 worse; hold-out -0.0028 (-0.0028), 1 of
-      39 worse. Element 1.0 + 1.17 h: -0.0006 (-0.0011), 11 of 92 worse;
-      hold-out -0.0023 (-0.0025), 1 of 39 worse. Four models are partly
-      protonated (h 0.17-0.42): the rule sits 0.12-0.24 above their
-      calibrated level and costs -0.0016 to +0.0008.
+      hold-out of 39 at 1.5-1.8 A. United-atom, hydrogens typed by heavy
+      atom, 1.0 + 0.75 h: -0.0028 (calibrated -0.0028), 7 of 92 worse;
+      hold-out -0.0039 (-0.0042), 2 of 39 worse. Element 1.0 + 1.17 h:
+      -0.0006 (-0.0011), 11 of 92 worse; hold-out -0.0023 (-0.0025), 1 of 39
+      worse. Four models are partly protonated (h 0.17-0.42): the rule sits
+      0.11-0.20 above their calibrated level.
     - The atom field at a fixed 0.024 atoms/A^3 tied calibration on 598
       models without hydrogens (39 worse), but its level drifts with the
       water fraction and element spheres beat it, so auto calibrates it.
@@ -1691,6 +1693,15 @@ def build_parser():
                         "and atom name; 'element': the element fallback for every "
                         "atom: what a model known only by its elements gets "
                         "(its own fixed level, 1.0 + 1.17 h)")
+    p.add_argument("--h-sigma-polar", type=float, default=None, metavar="A",
+                   help="sigma of an explicit H on N, O or S (each H is typed by the "
+                        "heavy atom it is bonded to, by name, then by geometry), A; 0 "
+                        "makes them no sphere (default %g). For experiments: with "
+                        "hydrogens, --mask-level auto then calibrates" % H_SIGMA["polar"])
+    p.add_argument("--h-sigma-ch", type=float, default=None, metavar="A",
+                   help="sigma of an explicit H on carbon, aromatic or aliphatic, A "
+                        "(default %g). For experiments, as --h-sigma-polar"
+                        % H_SIGMA["aliphatic"])
     p.add_argument("--mask-source-b", type=positive_float_arg("--mask-source-b"),
                    default=SOURCE_B_DEFAULT, metavar="B",
                    help="the B every atom is placed with in the 'atoms' mask "
@@ -1821,6 +1832,20 @@ def run(args):
                          "or atoms (in atoms/A^3); use --mask-level calibrate "
                          "for --mask-source density, and leave it out for "
                          "--mask gemmi" % args.mask_level)
+    h_sigma_given = [f for f, v in (("--h-sigma-polar", args.h_sigma_polar),
+                                    ("--h-sigma-ch", args.h_sigma_ch)) if v is not None]
+    if h_sigma_given and args.sphere_radii == "element":
+        raise ValueError("%s size hydrogens typed by name; --sphere-radii element "
+                         "gives every atom its element sphere" % " and ".join(h_sigma_given))
+    # the defaults filled in here, not on args: run() may be called again on
+    # the same args, which must not then read them as given
+    h_sigma_polar = H_SIGMA["polar"] if args.h_sigma_polar is None else args.h_sigma_polar
+    h_sigma_ch = H_SIGMA["aliphatic"] if args.h_sigma_ch is None else args.h_sigma_ch
+    h_sigmas_custom = h_sigma_polar != H_SIGMA["polar"] or h_sigma_ch != H_SIGMA["aliphatic"]
+    if not (math.isfinite(h_sigma_polar) and math.isfinite(h_sigma_ch)
+            and h_sigma_polar >= 0 and h_sigma_ch > 0):
+        raise ValueError("--h-sigma-polar must be >= 0 and --h-sigma-ch > 0 A, finite "
+                         "(got %g, %g)" % (h_sigma_polar, h_sigma_ch))
     if explicit_level and args.target_occupancy is not None:
         raise ValueError("--target-occupancy is a calibration target, and "
                          "--mask-level %g calibrates nothing; pass one or the "
@@ -1942,8 +1967,14 @@ def run(args):
         from lunus.sf.symmetry_torch import build_grid_ops_from_cctbx, symmetrize_sum
 
         labels = [sc.label for sc in xrs.scatterers()]
-        radii = mask_spheres.sphere_radii(labels, elements, offset=args.sphere_offset,
-                                          by_element=args.sphere_radii == "element")
+        by_element = args.sphere_radii == "element"
+        radii, h_classes = mask_spheres.sphere_radii(
+            labels, elements, offset=args.sphere_offset, by_element=by_element,
+            h_sigmas=(None if by_element else
+                      {"polar": h_sigma_polar, "aromatic": h_sigma_ch,
+                       "aliphatic": h_sigma_ch}),
+            coordinates=None if by_element else np.asarray(xrs.sites_cart()),
+            return_h_classes=True)
         sphere_edge = (args.sphere_edge if args.sphere_edge is not None
                        else mask_spheres.EDGE_WIDTH_DEFAULT)
         source_blur = 0.0
@@ -1962,6 +1993,13 @@ def run(args):
               "edge %.2f A): %d atoms, radii %s"
               % (args.sphere_radii, args.sphere_offset, sphere_edge, len(radii),
                  ", ".join("%.2f A x%d" % (v, c) for v, c in zip(vals, counts))))
+        if h_classes is not None and any(c != "" for c in h_classes):
+            n_cls = {c: sum(1 for x in h_classes if x == c) for c in mask_spheres.H_CLASSES}
+            print("  hydrogens by heavy atom: %s; %d untyped kept "
+                  "at sigma %.2f A (sigma polar %.2f, C-H %.2f A; 0 = no sphere)"
+                  % (", ".join("%s %d" % kv for kv in n_cls.items()),
+                     sum(1 for x in h_classes if x is None), mask_spheres.SIGMA_UA["H"],
+                     h_sigma_polar, h_sigma_ch))
     else:
         print("mask source: the electron density (--mask-source density)")
 
@@ -1986,7 +2024,11 @@ def run(args):
         ("--sphere-edge", args.sphere_edge not in (None, mask_spheres.EDGE_WIDTH_DEFAULT)
          if mask_source == "spheres" else False),
         ("--mask-blur", args.mask_blur != 0.0),
-        ("--taper-frac", args.taper_frac != 0.5)) if changed]
+        ("--taper-frac", args.taper_frac != 0.5),
+        # hydrogen sizes change only a model with hydrogens
+        ("--h-sigma-polar/--h-sigma-ch", mask_source == "spheres" and h_sigmas_custom
+         and args.sphere_radii != "element"
+         and any(mask_spheres.is_hydrogen(e) for e in elements))) if changed]
     mask_level, level_reason = mask_level_rule(
         args.mask_level, args.mask, args.mask_source, elements, args.target_occupancy,
         nondefault_field=nondefault_field, by_element=args.sphere_radii == "element")

@@ -6,10 +6,10 @@ sphere field, thresholds it at --mask-level auto and transforms it itself.
 Here the tool runs in process with spies on the functions it calls, and the
 library builds F_mask from the very inputs the tool used -- coordinates,
 cctbx symmetry weights, grid, cell, symmetry operations, reflections --
-through SolventModel() + set_atoms(names), cutoff=None, and
+through SolventModel() + set_atoms(names, coordinates=), cutoff=None, and
 structure_factors_one_config(..., return_parts=True). The two must be the
 same numbers, bit for bit: one model without hydrogens (3I7M, level 1.0)
-and one with them (2YL0, level 1.0 + 0.89 h = 1.278), cut to 3 A to keep the
+and one with them (2YL0, level 1.0 + 0.75 h = 1.234), cut to 3 A to keep the
 suite quick; the same holds at full resolution (measured 2026-11-22). The
 two entries' files are not tracked (only 7FPV is): the test skips without
 them, and `pdb_rfactor.py 3I7M --dir lunus/sf/examples/compare_gemmi` (and
@@ -102,12 +102,13 @@ def run_tool_and_capture(monkeypatch, pdb_id, d_min="3.0"):
     xrs = fsr.read_model(path, log=io.StringIO())[0]
     cap["labels"] = [sc.label for sc in xrs.scatterers()]
     cap["elements"] = [sc.scattering_type for sc in xrs.scatterers()]
+    cap["xyz"] = np.asarray(xrs.sites_cart())
     cap["result"] = r
     return cap
 
 
 @requires_cctbx
-@pytest.mark.parametrize("pdb_id, level", [("3I7M", 1.0), ("2YL0", 1.0 + 0.89 * 729 / 2332)])
+@pytest.mark.parametrize("pdb_id, level", [("3I7M", 1.0), ("2YL0", 1.0 + 0.75 * 729 / 2332)])
 def test_library_default_mask_is_the_tool_mask(monkeypatch, pdb_id, level):
     from lunus.sf import mask_spheres
     from lunus.sf.solvent_torch import SolventModel
@@ -125,7 +126,9 @@ def test_library_default_mask_is_the_tool_mask(monkeypatch, pdb_id, level):
     assert torch.equal(orth, orth_p)
 
     model = SolventModel(check_occupancy=False)
-    model.set_atoms(cap["elements"], *mask_spheres.names_from_cctbx_labels(cap["labels"]))
+    # the coordinates type the hydrogens the names do not, as the tool's are
+    model.set_atoms(cap["elements"], *mask_spheres.names_from_cctbx_labels(cap["labels"]),
+                    coordinates=cap["xyz"])
     assert np.array_equal(model.atom_radii, cap["radii"])
     assert model.threshold("spheres") == cap["level"]
     for blur in (0.0, cap["result"]["protein_blur"]):

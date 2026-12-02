@@ -973,42 +973,76 @@ no search. Its `auto` still calibrates: a fixed level was measured for it
 (below) but not adopted. The density source takes no level (`--mask-level
 calibrate`), nor does `--mask gemmi`.
 
-#### Hydrogens: a level from the hydrogen fraction
+#### Hydrogens: typed by their heavy atom, and a level from the hydrogen fraction
 
-Since 2026-11-22 a model with hydrogens has a fixed level too. On models with
-hydrogens the calibrated level climbs with the hydrogen fraction h = (H + D
-atoms) / (all atoms, waters and ligands included, after `--select`), and does
-so at a different slope for each radius table. Held at 1.0 at h = 0 (so a
-model without hydrogens is cut exactly where it was), each slope was fitted on
-92 models with hydrogens (SW40, and the clean TR1000 entries at 2.6-3.0 and
-1.8-2.6 Å) and tested on a hold-out of 39 at 1.5-1.8 Å that played no part in
-the fit. Binned R-free gap to mmtbx, medians; "worse" is worse than
-calibration by more than 0.001; the taper is half the level:
+Since 2026-11-22 a model with hydrogens has a fixed level too, and since
+2026-12-02 its hydrogens are sized by what they are bonded to. Each explicit
+H or D is typed by its heavy atom (`mask_spheres.hydrogen_classes`): by name
+in the standard residues and water (backbone H/HN on N; otherwise the H's
+name is matched to the residue's heavy-atom locants, HD21 → ND2 in Asn or
+CD2 in Leu, HG1 → OG1, HH11 → NH1, HA3 → CA, HXT → OXT), and by geometry for
+the rest (the nearest heavy atom within 1.2 Å: ligands, unusual residues).
+A hydrogen on N, O or S is **polar** and gets σ 1.0 Å; one on carbon,
+aromatic or aliphatic, gets 2.42 Å (OPLS-UA's aromatic H); one neither route
+types keeps 2.42 Å (`mask_spheres.H_SIGMA`). The heavy atoms are as before:
+the sp3 carbons of a residue that carries hydrogens go bare. On the 132
+hydrogen models below (R-free statistics on 131: 7P6M has no free set), the
+names type 99.0% of 446,895 hydrogens, geometry 1.0%, and 2 are left untyped; where both apply they disagree on 0.13%,
+mostly where altlocs confuse the geometry.
+
+On models with hydrogens the calibrated level climbs with the hydrogen
+fraction h = (H + D atoms) / (all atoms, waters and ligands included, after
+`--select`), at a different slope for each radius table. Held at 1.0 at
+h = 0 (so a model without hydrogens is cut exactly where it was), each slope
+was fitted on 92 models with hydrogens (SW40, and the clean TR1000 entries at
+2.6-3.0 and 1.8-2.6 Å) and tested on a hold-out of 39 at 1.5-1.8 Å that
+played no part in the fit. Binned R-free gap to mmtbx, medians; "worse" is
+worse than calibration by more than 0.001; the taper is half the level:
 
 | rule | fitted set (92) | worse | hold-out (39) | worse |
 |---|---|---|---|---|
-| united-atom radii, 1.0 + 0.89 h | −0.0015 (calibrated −0.0016) | 8 | −0.0028 (calibrated −0.0028) | 1 |
+| united-atom radii, hydrogens typed, 1.0 + 0.75 h | −0.0028 (calibrated −0.0028) | 7 | −0.0039 (calibrated −0.0042) | 2 |
 | element radii, 1.0 + 1.17 h | −0.0006 (calibrated −0.0011) | 11 | −0.0023 (calibrated −0.0025) | 1 |
 
-Element radii need the steeper slope: at the united-atom slope they lose on
-the fitted set (+0.0000, 37 worse) and at a flat 1.0 they lose badly
-(+0.0047, 74 worse). Their level also drifts a little with resolution (the
-fully protonated median is 1.56 at 1.8-2.6 Å, 1.48 at 1.5-1.8 Å), which is
-why their rule is the looser of the two. Calibrated, element spheres trail
-united-atom spheres on hydrogen models as they do without (worse on 114 of
-131 models, by more than 0.001 on 21). Almost every measured model is either
+How the typed sizes and the 0.75 slope were chosen (2026-12-02). The sizes
+were screened at the calibrated level, and that screen saw the hold-out too:
+polar σ 0 (no sphere) against 1.0 on all 131 models (fitted −0.0022 against
+−0.0028; held out −0.0042 both, 1.0 ahead on counts, 1 model worse than the
+uniform-hydrogen rule by more than 0.001 against 4); C–H σ 2.42 against 2.5
+on the hold-out only (−0.0042 against −0.0040; 2.5 dropped as a tie, the
+current value kept); C–H 2.8 and 3.1 on the fitted set, both worse (−0.0017,
+−0.0010). The slope was then swept at 0.55-0.95 on the fitted set alone:
+0.75 was best (0.65 −0.0025, 0.85 −0.0026, 0.95 −0.0023, the four within
+0.0005), and the hold-out tested that slope without having informed it. At
+a flat 1.0, without the h term, typed hydrogens lose (16 of 39 hold-out
+models worse than the uniform-hydrogen rule by more than 0.001): typing them
+takes about a fifth of the h dependence away, not all of it. A level that follows the *local* hydrogen field instead
+of the whole model's h — equivalently, hydrogen spheres weighted w < 1 at a
+level of 1.0 — was measured at w = 0.1-0.7 and lost to the global slope
+(best −0.0016 at w = 0.3, 19 fitted models worse than the uniform-hydrogen
+rule by more than 0.001). Against the uniform 2.42 Å hydrogens
+and 1.0 + 0.89 h it replaced, the typed rule is better on 78 of 92 fitted
+models and 24 of 39 held out, worse by more than 0.001 on 1 and 0.
+
+Element radii need the steeper slope: at a united-atom slope they lose on
+the fitted set and at a flat 1.0 they lose badly (+0.0047, 74 worse). Their
+level also drifts a little with resolution (the fully protonated median is
+1.56 at 1.8-2.6 Å, 1.48 at 1.5-1.8 Å), which is why their rule is the looser
+of the two. Calibrated, element spheres trail united-atom spheres on
+hydrogen models as they do without. Almost every measured model is either
 nearly without hydrogens (h below 0.06: a few on ligands) or fully protonated
-(h 0.44-0.51). **Only four are partly protonated**, all in the fitted set:
+(h 0.44-0.51). **Only four are partly protonated**, all in the fitted set
+(gap; level):
 
-| entry | h | ua rule level / calibrated | ua: rule − calibrated gap | element: rule − calibrated gap |
+| entry | h | ua rule | ua calibrated | element: rule − calibrated gap |
 |---|---|---|---|---|
-| 5O76 | 0.171 | 1.152 / 0.982 | −0.0016 | −0.0008 |
-| 9L5U | 0.267 | 1.238 / 1.119 | −0.0003 | −0.0001 |
-| 2YL0 | 0.313 | 1.278 / 1.120 | +0.0007 | +0.0003 |
-| 5MHX | 0.416 | 1.370 / 1.130 | +0.0008 | +0.0005 |
+| 5O76 | 0.171 | −0.0082 (1.128) | −0.0065 (0.968) | −0.0008 |
+| 9L5U | 0.267 | +0.0007 (1.200) | +0.0009 (1.091) | −0.0001 |
+| 2YL0 | 0.313 | +0.0009 (1.234) | +0.0004 (1.102) | +0.0003 |
+| 5MHX | 0.416 | −0.0030 (1.312) | −0.0035 (1.111) | +0.0005 |
 
-On all four the straight line in h sits 0.12-0.24 above the calibrated level
-(their calibrated levels sit near 1.12, not on the line), and the cost is no
+On all four the straight line in h sits 0.11-0.20 above the calibrated level
+(their calibrated levels sit near 1.1, not on the line), and the cost is no
 more than the rule's usual spread. Four models are thin evidence for that
 range; a partly protonated model is where the rule is least tested. The
 level is `mask_spheres.sphere_level`, which the tool and `SolventModel` both
@@ -1017,8 +1051,11 @@ call.
 Which radius table counts: "united-atom" is the table chosen by atom and
 residue names (`--sphere-radii ua`, or `set_atoms` with names), and atoms the
 table does not cover (ions, unusual ligands) fall back to element radii inside
-it. Those models are what the 0.89 slope was measured on, so it applies to the
-whole model. The 1.17 slope is for element radii on every atom.
+it. Those models are what the 0.75 slope was measured on, so it applies to the
+whole model. The 1.17 slope is for element radii on every atom, hydrogens
+included and untyped. Other hydrogen sizes (`--h-sigma-polar`,
+`--h-sigma-ch`, `h_sigmas=`) are for experiments: auto calibrates them, and
+`SolventModel(cutoff=None)` refuses them.
 
 #### Element spheres without hydrogens, and what was not adopted
 
@@ -1056,7 +1093,9 @@ lists: `ATOM_LEVEL_SWEEP_2026-11-19.txt` and `atom_level_logs_2026-11-19/`
 (the atom field), `mask_field_holdout_hi349_2026-11-22/` (the 1.5-1.8 Å
 hold-out, united-atom, union and element spheres) and
 `mask_field_el_H_2026-11-22/` (element and united-atom spheres on the 131
-hydrogen models).
+hydrogen models), and `mask_h_radii_2026-12-02/` (typed hydrogens: the sizes,
+the slope sweep, the hydrogen weights, the hold-out and the default as
+shipped).
 
 ### In the library: the mask source follows the atoms
 
@@ -1068,7 +1107,7 @@ gave the atom-presence field and a model with hydrogens needed `calibrate()`:
 
 | told | field | cutoff=None |
 |---|---|---|
-| `set_atoms(elements, atom_names, residue_names, residue_ids)` | soft spheres, united-atom radii | 1.0 + 0.89 h (1.0 without hydrogens), taper half the level |
+| `set_atoms(elements, atom_names, residue_names, residue_ids, coordinates=)` | soft spheres, united-atom radii, hydrogens typed by heavy atom | 1.0 + 0.75 h (1.0 without hydrogens), taper half the level |
 | `set_atoms(elements)` | soft spheres, element radii | 1.0 + 1.17 h (1.0 without hydrogens), taper half the level |
 | `mask_source="atoms"`, `set_atoms(elements)` | atom-presence field, B = 20 Å² | an error until `calibrate()` |
 | nothing | an error naming both fixes | — |
