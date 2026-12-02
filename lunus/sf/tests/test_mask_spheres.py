@@ -348,7 +348,11 @@ def test_default_radii_come_from_the_table_without_fitting(monkeypatch):
         r = np.linspace(0.0, radius + 3.0, 401)
         f = sum(a * np.exp(-l * r * r) for a, l in zip(A, lam))
         t = ms.fermi(r, radius, ms.EDGE_WIDTH_DEFAULT)
-        assert np.abs(f - t)[r < radius - 1.0].max() < 0.08, radius
+        inner = r < radius - 1.0          # none for the polar hydrogen's 0.5 A
+        if inner.any():
+            assert np.abs(f - t)[inner].max() < 0.08, radius
+        else:                             # no plateau: the peak (0.73), to 0.04
+            assert abs(f[0] - t[0]) < 0.04, radius
         assert abs(r[np.argmin(np.abs(f - 0.5))] - radius) < 0.04, radius
     pytest.importorskip("scipy")
     ms.sphere_coefficients(1.234)                      # off the table: fitted live

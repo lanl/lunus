@@ -95,8 +95,8 @@ def work_loss(scaler, data, Fp, Fm):
 def test_scaler_reproduces_the_tool_on_7fpv(monkeypatch):
     """BraggScaler on the structure factors the R-factor tool fitted (7FPV at
     3 A, anisotropic) gives the tool's numbers: the main binned fit (log bins,
-    per-bin solvent) and the single-scale fit, R-work, R-free, k_sol, b_sol,
-    to the last bit."""
+    per-bin solvent) and the single-scale fit: k_sol and b_sol to the last bit,
+    R-work and R-free to roundoff."""
     if TOOLS not in sys.path:
         sys.path.insert(0, TOOLS)
     import fit_solvent_rfactor as fsr
@@ -135,7 +135,11 @@ def test_scaler_reproduces_the_tool_on_7fpv(monkeypatch):
     assert torch.equal(sc.bins, real_bins("log", sc.inv_d2, seen["d"]))
     sc.fit(Fp, Fm)
     rw, rf = sc.r_factors(sc.apply(Fp, Fm))
-    assert (rw, rf) == (r["R-work"], r["R-free"])
+    # to roundoff, not the bit: the tool scales |F_c| (model_amplitudes) and
+    # apply() takes |scale * F_c|, which can differ in the last place (7FPV's
+    # R-free by 2e-17 since 2026-12-02, when its hydrogens were retyped)
+    assert rw == pytest.approx(r["R-work"], rel=1e-14, abs=0)
+    assert rf == pytest.approx(r["R-free"], rel=1e-14, abs=0)
     assert float(sc.state["k_sol"]) == r["k_sol"]
     assert float(sc.state["b_sol"]) == r["b_sol"]
     single = scaling.model_amplitudes(sc.single, Fp, Fm, sc.inv_d2, sc.s_cart)

@@ -220,7 +220,8 @@ def test_log_binned_row_through_run_on_7fpv_at_3a():
     single-scale. --solvent-bins off keeps the exponential solvent, which is
     what the pinned numbers were measured with. 7FPV carries hydrogens and the
     pins were measured with its mask calibrated, so the run asks for that
-    (auto cuts it at 1.0 + 0.89 h since 2026-11-22)."""
+    (auto cuts it at a fixed level from the hydrogen fraction since
+    2026-11-22)."""
     import contextlib
     import io
 
@@ -245,9 +246,10 @@ def test_log_binned_row_through_run_on_7fpv_at_3a():
     # the 0.7 A reference grid; 0.1628 / 0.1845 with the mask cut from the
     # atom-presence field; 0.1591 / 0.1797 from soft spheres, the default
     # (--mask-source density --target-spacing same --rate 1.5 reproduces the
-    # second pair). mmtbx: 0.1561 / 0.1811.
-    assert abs(r["R-work binned"] - 0.1591) < 5e-4
-    assert abs(r["R-free binned"] - 0.1797) < 1e-3
+    # second pair); 0.1576 / 0.1783 since 2026-12-02, with 7FPV's hydrogens
+    # typed by heavy atom (polar sigma 1.0). mmtbx: 0.1561 / 0.1811.
+    assert abs(r["R-work binned"] - 0.1576) < 5e-4
+    assert abs(r["R-free binned"] - 0.1783) < 1e-3
 
 
 def test_main_fit_with_log_bins_through_run_on_7fpv_at_3a():
@@ -269,17 +271,19 @@ def test_main_fit_with_log_bins_through_run_on_7fpv_at_3a():
     assert "fitted per resolution bin (6 bins)" in out.getvalue()
     # The main fit with bins also scales the solvent per bin by default
     # (measured 2026-11-10 with the mask cut from soft spheres: 0.1596 /
-    # 0.1820), and the exponential is one flag away (0.1591 / 0.1797). From
+    # 0.1820), and the exponential is one flag away (0.1591 / 0.1797); since
+    # 2026-12-02, hydrogens typed by heavy atom, 0.1581 / 0.1809 and 0.1576 /
+    # 0.1783. From
     # the atom-presence field these were 0.1635 / 0.1875 and 0.1628 /
     # 0.1845; from the density 0.1689 / 0.1935 and 0.1680 / 0.1921.
     assert r["solvent_scheme"] == "per bin"
     assert "solvent scale is one value per bin" in out.getvalue()
-    assert abs(r["R-work"] - 0.1596) < 5e-4 and abs(r["R-free"] - 0.1820) < 1e-3
+    assert abs(r["R-work"] - 0.1581) < 5e-4 and abs(r["R-free"] - 0.1809) < 1e-3
     args.solvent_bins = "off"
     with contextlib.redirect_stdout(io.StringIO()):
         r2 = fit_solvent_rfactor.run(args)
     assert r2["solvent_scheme"] == "exponential"
-    assert abs(r2["R-work"] - 0.1591) < 5e-4 and abs(r2["R-free"] - 0.1797) < 1e-3
+    assert abs(r2["R-work"] - 0.1576) < 5e-4 and abs(r2["R-free"] - 0.1783) < 1e-3
 
 
 def test_main_forwards_the_default_binned_row(monkeypatch, capsys):
@@ -388,10 +392,12 @@ def test_binned_row_defaults_to_per_bin_solvent_on_7fpv_at_3a():
     assert "solvent scale per bin (low to high resolution):" in text
     # Measured 2026-11-10 with the mask cut from soft spheres; the
     # exponential gives 0.1591 / 0.1797 (atom-presence field: 0.1635 /
-    # 0.1875, single 0.1633; density: 0.1689 / 0.1935, single 0.1682).
-    assert abs(r["R-work binned"] - 0.1596) < 5e-4
-    assert abs(r["R-free binned"] - 0.1820) < 1e-3
-    assert abs(r["R-work"] - 0.1596) < 5e-4    # single-scale row: not moved by the binned row
+    # 0.1875, single 0.1633; density: 0.1689 / 0.1935, single 0.1682). Since
+    # 2026-12-02, hydrogens typed by heavy atom: 0.1581 / 0.1809, single
+    # 0.1580 (0.1596 / 0.1820, single 0.1596, before).
+    assert abs(r["R-work binned"] - 0.1581) < 5e-4
+    assert abs(r["R-free binned"] - 0.1809) < 1e-3
+    assert abs(r["R-work"] - 0.1580) < 5e-4    # single-scale row: not moved by the binned row
     assert 0.0 <= r["b_sol binned"] <= 150.0 and 0.0 <= r["k_sol binned"] <= 0.6
     # per-phase timing: every phase this run goes through is present, none
     # negative, the phases do not exceed the total, and the table is printed
@@ -1482,7 +1488,7 @@ def test_mask_level_arg():
 
 def test_mask_level_auto_rule():
     """auto cuts the sphere field at mask_spheres.sphere_level: 1.0 with no
-    hydrogens, 1.0 + 0.89 h with them for ua radii and 1.0 + 1.17 h for
+    hydrogens, 1.0 + 0.75 h with them for ua radii and 1.0 + 1.17 h for
     element radii, every atom counted and charged or deuterium types
     included. It calibrates any other mask source, --mask gemmi, an explicit
     target, and a sphere field built off the measured settings. An explicit
@@ -1498,9 +1504,9 @@ def test_mask_level_auto_rule():
         1.0, "auto: no hydrogens in the model, element radii")
     for h in ("H", "D", "h", "H1+"):
         level, why = rule("auto", "threshold", "spheres", heavy + [h, h], None)
-        assert level == 1.0 + 0.89 * 2 / 8, (h, level)
+        assert level == 1.0 + 0.75 * 2 / 8, (h, level)
         assert why == ("auto: 2 of 8 atoms are hydrogens (h 0.250), ua radii, level "
-                       "1.0 + 0.89 h = 1.222"), why
+                       "1.0 + 0.75 h = 1.188"), why
         level, why = rule("auto", "threshold", "spheres", heavy + [h, h], None,
                           by_element=True)
         assert level == 1.0 + 1.17 * 2 / 8 and "element radii" in why, (h, level, why)
@@ -1534,10 +1540,12 @@ def test_mask_level_auto_rule():
 
 def test_mask_level_auto_on_7fpv_with_hydrogens():
     """7FPV, hydrogens kept, cut to 3 A: auto cuts the sphere field at
-    1.0 + 0.89 h (1527 hydrogens of 3341 atoms, level 1.407) with no gemmi
-    target. Pinned 2026-11-22: 0.1571 / 0.1775, against 0.1591 / 0.1797
-    calibrated (level 1.195; test_log_binned_row_through_run_on_7fpv_at_3a)
-    and mmtbx's 0.1561 / 0.1811."""
+    1.0 + 0.75 h (1527 hydrogens of 3341 atoms, level 1.343), its hydrogens
+    typed by heavy atom, with no gemmi target. Pinned 2026-12-02: 0.1550 /
+    0.1754, against 0.1576 / 0.1783 calibrated
+    (test_log_binned_row_through_run_on_7fpv_at_3a) and mmtbx's 0.1561 /
+    0.1811; the uniform-hydrogen rule it replaced, 1.0 + 0.89 h, gave 0.1571
+    / 0.1775 (2026-11-22)."""
     import contextlib
     import io
 
@@ -1549,12 +1557,12 @@ def test_mask_level_auto_on_7fpv_with_hydrogens():
          "--shells", "3", "--solvent-bins", "off"])
     with contextlib.redirect_stdout(io.StringIO()):
         r = fit_solvent_rfactor.run(args)
-    assert r["mask_level"] == 1.0 + 0.89 * 1527 / 3341
+    assert r["mask_level"] == 1.0 + 0.75 * 1527 / 3341
     assert r["mask_level_rule"] == ("auto: 1527 of 3341 atoms are hydrogens (h 0.457), "
-                                    "ua radii, level 1.0 + 0.89 h = 1.407")
+                                    "ua radii, level 1.0 + 0.75 h = 1.343")
     assert r["target_source"].startswith("none")
-    assert abs(r["R-work binned"] - 0.1571) < 5e-4
-    assert abs(r["R-free binned"] - 0.1775) < 1e-3
+    assert abs(r["R-work binned"] - 0.1550) < 5e-4
+    assert abs(r["R-free binned"] - 0.1754) < 1e-3
 
 
 @requires_cctbx
@@ -1615,7 +1623,7 @@ def test_default_mask_level_cuts_hydrogens_and_element_radii_and_calibrates_offd
 
     (tmp_path / "h").mkdir()
     hpdb, hmtz = sharp_toy(tmp_path / "h", sharp=False, hydrogen=True)   # 3 heavy + 1 H
-    for radii, slope in (("ua", 0.89), ("element", 1.17)):
+    for radii, slope in (("ua", 0.75), ("element", 1.17)):
         r = fit(hpdb, hmtz, "--sphere-radii", radii)
         assert calls == [], calls
         assert r["mask_level"] == 1.0 + slope / 4 and r["mask_cutoff"] == r["mask_level"]
@@ -1728,8 +1736,8 @@ def test_write_mtz_round_trip_on_7fpv(tmp_path):
     CCP4 convention with 0 the test set), and PHIC with the unscaled components
     is F_model = k (F_protein + k_mask F_mask) with k > 0 and one k_mask per
     log bin. Calibrated mask, on which 7FPV's neighbouring bins were measured
-    to differ by more than 0.005 (at the 1.0 + 0.89 h rule two differ by
-    0.004)."""
+    to differ by more than 0.005 (at the fixed hydrogen-fraction level two
+    differed by 0.004 on 2026-11-22)."""
     import numpy as np
 
     import fit_solvent_rfactor

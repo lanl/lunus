@@ -49,12 +49,14 @@ instead of 3.55, Arg CZ at 3.75 instead of 2.25 and water at 2.96 instead of
     OH     3.070       Ser/Thr/Tyr hydroxyl O
     S      3.550       Cys SG, Met SD (and MSE SE)
     OW     3.151       water O
-    H      2.420       any explicit H (OPLS-UA's aromatic H; a deliberate
-                       departure for polar H, which OPLS-UA gives sigma 0);
-                       the sp3 carbons of a residue that carries hydrogens
-                       then drop to the bare C (3.75), since their hydrogens
-                       are atoms of their own. Decided per residue.
-    Extrapolations beyond the source: MSE SE as S, the explicit-H rule
+    H      2.420       explicit H on carbon (OPLS-UA's aromatic H, type 75);
+           1.000       explicit H on N, O or S (OPLS-UA gives polar H sigma
+                       0; measured best, 2026-12-02: H_SIGMA). Typed by the
+                       heavy atom they are bonded to (hydrogen_classes). The
+                       sp3 carbons of a residue that carries hydrogens then
+                       drop to the bare C (3.75), since their hydrogens are
+                       atoms of their own. Decided per residue.
+    Extrapolations beyond the source: MSE SE as S, the explicit-H radii
     above, and the element fallback's scale.
 
 Anything else (ligands, nucleic acids, ions, unknown names) falls back to the
@@ -67,7 +69,9 @@ THE KERNEL is a Fermi profile 1 / (1 + exp((r - d) / w)) with edge width w
 with bounded amplitudes (|A| <= 20): for every radius the united-atom
 table produces, plateau within 1.4% and the half-height crossing within
 0.002 A; the large element-fallback radii fit worse (3.34 A: 3.9%, 0.012 A;
-3.78 A: 7.6%, 0.024 A). Narrower
+3.78 A: 7.6%, 0.024 A), and so does the polar hydrogen's 0.5 A, whose edge is as wide
+as its radius (its Fermi profile peaks at 0.73, the fit at 0.70; half height
+within 0.004 A). Narrower
 edges fit worse (w = 0.3: 20% plateau ripple). The fits for every radius the
 default table and element fallback produce are precomputed in
 SPHERE_FIT_TABLE, so a default run does no fitting at all; other radii are
@@ -112,14 +116,16 @@ EDGE_WIDTH_DEFAULT = 0.5       # A
 # calibration to gemmi's occupancy (binned R-free gap to mmtbx, 2026-11-19 to
 # 11-22; docs/solvent-design.md, "A fixed level instead of a calibration"),
 # at the default offset and edge, no extra smoothing, taper half the level.
-# The slope is per radius table: 0.89 for the united-atom table (fitted on 92
-# models with hydrogens, held at 1.0 at h = 0, and tested on a hold-out of 39
-# at 1.5-1.8 A: median gap -0.0028, as calibrated), 1.17 for element radii on
+# The slope is per radius table: 0.75 for the united-atom table with its
+# hydrogens typed by heavy atom (H_SIGMA; fitted on 92 models with
+# hydrogens, held at 1.0 at h = 0, from 0.55-0.95, and tested on a hold-out
+# of 39 at 1.5-1.8 A: median gap -0.0039, none worse than the uniform-H rule
+# it replaced by more than 0.001; 2026-12-02), 1.17 for element radii on
 # every atom (the same 92 and 39: -0.0023 against -0.0025 calibrated). Only
-# four measured models are partly protonated (h 0.17-0.42); on them the rule
-# sits 0.12-0.24 above the calibrated level and costs -0.0016 to +0.0008.
+# four measured models are partly protonated (h 0.17-0.42), all in the
+# fitted set.
 SPHERE_LEVEL_FIXED = 1.0
-SPHERE_LEVEL_H_SLOPE_UA = 0.89
+SPHERE_LEVEL_H_SLOPE_UA = 0.75
 SPHERE_LEVEL_H_SLOPE_ELEMENT = 1.17
 
 
@@ -144,6 +150,7 @@ def sphere_level(n_atoms, n_hydrogens, by_element=False):
 
 
 _AROMATIC_RES = {"PHE", "TYR", "TRP", "HIS", "HID", "HIE", "HIP"}
+_WATER = {"HOH", "WAT", "DOD"}
 _STANDARD = {"ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU",
              "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL", "MSE",
              "HID", "HIE", "HIP"}
@@ -186,7 +193,7 @@ def united_atom_type(resname, name, element):
     res, nm, el = resname.strip().upper(), name.strip().upper(), bare_element(element).upper()
     if is_hydrogen(el):
         return "H"
-    if res in ("HOH", "WAT", "DOD") and el == "O":
+    if res in _WATER and el == "O":
         return "OW"
     if res not in _STANDARD:
         return None
@@ -240,6 +247,130 @@ def contact_radius(resname, name, element, explicit_hydrogens=False, vdw_radius=
     return 0.5 * (lj_sigma(resname, name, element, explicit_hydrogens, vdw_radius) + SIGMA_WATER)
 
 
+# Explicit hydrogens are typed by the heavy atom they are bonded to
+# (hydrogen_classes) and sized by class, sigma in A. Polar H (on N, O, S)
+# sit inside their heavy atom's envelope in the force fields (OPLS-AA sigma
+# 0; AMBER H about 1.07 A, HO 0; CHARMM about 0.4 A); C-H hydrogens are
+# excluded volume of their own (OPLS-AA 2.5 A; AMBER HC 2.65, HA 2.60). The
+# values are the measured best (docs/solvent-design.md, "Hydrogens: typed by
+# their heavy atom", 2026-12-02): polar 1.0 beat 0 (no sphere); C-H 2.42 tied
+# 2.5 and beat 2.8 and 3.1. A sigma of 0 makes the hydrogen no sphere at all
+# (sphere_kernels gives it zero amplitude); a hydrogen neither route types
+# keeps SIGMA_UA["H"].
+H_SIGMA = {"polar": 1.0, "aromatic": SIGMA_UA["H"], "aliphatic": SIGMA_UA["H"]}
+H_CLASSES = ("polar", "aromatic", "aliphatic")
+H_BOND_MAX = 1.2               # A, the geometric typing's reach
+_BACKBONE_H = {"H", "HN", "H1", "H2", "H3", "HT1", "HT2", "HT3"}
+_POLAR_PARENT = {"N", "O", "S", "SE"}   # a hydrogen on one of these is polar
+
+
+def _locant(name, element):
+    """'CA' -> 'A', 'OG1' -> 'G1', 'SE' (element SE) -> ''."""
+    nm, el = name.strip().upper(), bare_element(element).upper()
+    return nm[len(el):] if nm.startswith(el) else nm[1:]
+
+
+def _parent_by_name(hname, heavy, locants):
+    """The name of the heavy atom an H of a standard residue is bonded to,
+    from the PDB naming convention, or None. heavy maps the residue's
+    non-hydrogen atom names to their elements, locants each locant (_locant)
+    to the heavy atoms that have it. Backbone H/HN/H1-H3 go to N;
+    otherwise the H's name after its first letter (H or D) is matched, longest
+    first, against the heavy atoms' locants: HD21 -> ND2 (Asn) or CD2 (Leu),
+    HG1 -> OG1 (Thr), HH11 -> NH1 (Arg), HA3 -> CA, HXT -> OXT. Old-style
+    names with the digit first (1HB2) are turned around. An ambiguous match
+    gives None."""
+    nm = hname.strip().upper()
+    if nm[:1].isdigit():
+        nm = nm[1:] + nm[0]
+    if nm[:1] not in ("H", "D"):
+        return None
+    if ("H" + nm[1:]) in _BACKBONE_H:
+        return "N" if "N" in heavy else None
+    rest = nm[1:]
+    for k in range(len(rest), 0, -1):
+        hits = locants.get(rest[:k], [])
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            return None
+    return None
+
+
+def _class_of_parent(resname, parent, element):
+    el = bare_element(element).upper()
+    if el in _POLAR_PARENT:
+        return "polar"
+    if el == "C":
+        return "aromatic" if united_atom_type(resname, parent, "C") == "CAR" else "aliphatic"
+    return None
+
+
+def hydrogen_classes(elements, atom_names, residue_names, residue_ids=None, coordinates=None):
+    """Each explicit H or D typed by the heavy atom it is bonded to: a list
+    with "polar" (on N, O or S), "aromatic" (on a ring carbon), "aliphatic"
+    (on any other carbon), None for a hydrogen neither route types, and ""
+    for every heavy atom.
+
+    By name first, for the standard residues (the PDB convention; needs
+    residue_ids to find the residue's heavy atoms) and for water. Then, for
+    the rest -- ligands, unusual residues, names that do not parse -- by
+    geometry, when coordinates (Cartesian, A, one row per atom) are given:
+    the nearest heavy atom within H_BOND_MAX, polar on N, O or S and
+    aliphatic on C (a ligand's ring carbons are not told apart; with one C-H
+    sigma for both that does not matter). Periodic images are not searched:
+    a hydrogen and its heavy atom are taken to sit in the same copy."""
+    n = len(elements)
+    # checked up front, not only when a hydrogen is left for the geometry
+    xyz = None if coordinates is None else np.asarray(coordinates, dtype=float)
+    if xyz is not None and xyz.shape != (n, 3):
+        raise ValueError("coordinates must be (%d, 3), got %s" % (n, xyz.shape))
+    is_h = [is_hydrogen(e) for e in elements]
+    out = ["" if not h else None for h in is_h]
+    if not any(is_h):
+        return out
+    heavy, locants = {}, {}
+    if residue_ids is not None:
+        for key, nm, el, h in zip(residue_ids, atom_names, elements, is_h):
+            if not h:
+                heavy.setdefault(key, {})[str(nm).strip().upper()] = el
+    for i in range(n):
+        if not is_h[i]:
+            continue
+        res = str(residue_names[i]).strip().upper()
+        if res in _WATER:
+            out[i] = "polar"
+        elif residue_ids is not None and res in _STANDARD:
+            key = residue_ids[i]
+            atoms = heavy.get(key, {})
+            if key not in locants:          # once per residue, not per hydrogen
+                locants[key] = {}
+                for a, el in atoms.items():
+                    locants[key].setdefault(_locant(a, el), []).append(a)
+            parent = _parent_by_name(str(atom_names[i]), atoms, locants[key])
+            if parent is not None:
+                out[i] = _class_of_parent(res, parent, atoms[parent])
+    todo = np.array([i for i in range(n) if out[i] is None], dtype=np.intp)
+    if len(todo) and xyz is not None:
+        from .nearest_waters import min_distances
+
+        # the nearest heavy atom within reach, from a cell-list search per kind
+        # of heavy atom rather than an all-pairs matrix: its kind is the class
+        heavy_el = np.array(["" if h else bare_element(e).upper()
+                             for e, h in zip(elements, is_h)])
+        polar = np.isin(heavy_el, sorted(_POLAR_PARENT))
+        carbon = heavy_el == "C"
+        other = (heavy_el != "") & ~polar & ~carbon
+        kinds = ("polar", "aliphatic", None)
+        d = np.stack([min_distances(xyz[todo], xyz[sel], None, H_BOND_MAX)
+                      for sel in (polar, carbon, other)])
+        nearest = d.argmin(0)
+        for i, k, found in zip(todo, nearest, np.isfinite(d.min(0))):
+            if found:
+                out[i] = kinds[k]
+    return out
+
+
 def names_from_cctbx_labels(labels):
     """(atom_names, residue_names, residue_ids) from cctbx scatterer labels,
     the three per-atom sequences sphere_radii_from_names takes.
@@ -261,7 +392,8 @@ def names_from_cctbx_labels(labels):
 
 
 def sphere_radii_from_names(elements, atom_names, residue_names, residue_ids=None,
-                            offset=0.0, explicit_hydrogens=None, by_element=False):
+                            offset=0.0, explicit_hydrogens=None, by_element=False,
+                            h_sigmas=None, coordinates=None, return_h_classes=False):
     """The mask's sphere radii, sigma/2 + offset per atom, from plain per-atom
     sequences: element symbols, atom names (CA, OG1, ...) and residue names
     (GLY, HOH, ...), any case and padding. What sphere_radii computes from
@@ -277,7 +409,20 @@ def sphere_radii_from_names(elements, atom_names, residue_names, residue_ids=Non
     has nothing to group by, so it is decided once for the whole model: any
     hydrogen anywhere makes every residue explicit-hydrogen (True for all
     atoms), none leaves them all united-atom. explicit_hydrogens True or
-    False forces it either way, residue_ids or not."""
+    False forces it either way, residue_ids or not.
+
+    Each explicit H is typed by the heavy atom it is bonded to
+    (hydrogen_classes: by name, which needs residue_ids, then by geometry
+    from coordinates, Cartesian A, one row per atom) and gets the sigma of
+    its class, h_sigmas[class] (default H_SIGMA: polar 1.0 A, C-H 2.42 A).
+    A sigma of 0 is a radius of exactly 0, which sphere_kernels takes as no
+    sphere (the offset is not added to it). A hydrogen neither route types
+    keeps SIGMA_UA["H"]. With by_element every atom, hydrogens included, is
+    an element sphere and nothing is typed. return_h_classes also returns
+    hydrogen_classes' list (None with by_element)."""
+    if by_element and h_sigmas is not None:
+        raise ValueError("h_sigmas sizes hydrogens typed by name; by_element "
+                         "gives every atom its element sphere")
     n = len(elements)
     if len(atom_names) != n or len(residue_names) != n:
         raise ValueError("elements, atom_names and residue_names must have one "
@@ -297,13 +442,37 @@ def sphere_radii_from_names(elements, atom_names, residue_names, residue_ids=Non
     for i, (name, resname, el) in enumerate(zip(atom_names, residue_names, elements)):
         out[i] = 0.5 * lj_sigma(str(resname), str(name), str(el), per_atom[i],
                                 by_element=by_element) + offset
-    if (out <= 0.0).any():
+    # checked whether or not the model has hydrogens, so a bad h_sigmas is
+    # an error on every model, not only on the ones it would size
+    sigmas = dict(H_SIGMA)
+    if h_sigmas is not None:
+        unknown = set(h_sigmas) - set(H_CLASSES)
+        if unknown:
+            raise ValueError("h_sigmas: unknown class(es) %s; the classes are %s"
+                             % (", ".join(sorted(unknown)), ", ".join(H_CLASSES)))
+        sigmas.update(h_sigmas)
+    if not all(np.isfinite(s) and s >= 0 for s in sigmas.values()):
+        raise ValueError("h_sigmas must be finite and >= 0, got %s" % sigmas)
+    classes = None
+    no_sphere = np.zeros(n, dtype=bool)
+    if not by_element and any(is_hydrogen(e) for e in elements):
+        classes = hydrogen_classes(elements, atom_names, residue_names, residue_ids,
+                                   coordinates)
+        for i, c in enumerate(classes):
+            if c:
+                if sigmas[c] == 0.0:
+                    out[i] = 0.0
+                    no_sphere[i] = True
+                else:
+                    out[i] = 0.5 * sigmas[c] + offset
+    if (out[~no_sphere] <= 0.0).any():
         raise ValueError("offset %g leaves a sphere radius <= 0 (smallest %.3f A)"
-                         % (offset, out.min()))
-    return out
+                         % (offset, out[~no_sphere].min()))
+    return (out, classes) if return_h_classes else out
 
 
-def sphere_radii(labels, elements, offset=0.0, explicit_hydrogens=None, by_element=False):
+def sphere_radii(labels, elements, offset=0.0, explicit_hydrogens=None, by_element=False,
+                 h_sigmas=None, coordinates=None, return_h_classes=False):
     """The mask's sphere radii: sigma/2 + offset per atom (offset in A, the
     knob that plays the geometric mask's probe-minus-shrink), from cctbx
     scatterer labels or, with by_element, the element fallback for every
@@ -325,7 +494,9 @@ def sphere_radii(labels, elements, offset=0.0, explicit_hydrogens=None, by_eleme
     atom_names, residue_names, residue_ids = names_from_cctbx_labels(labels)
     return sphere_radii_from_names(elements, atom_names, residue_names, residue_ids,
                                    offset=offset, explicit_hydrogens=explicit_hydrogens,
-                                   by_element=by_element)
+                                   by_element=by_element,
+                                   h_sigmas=h_sigmas, coordinates=coordinates,
+                                   return_h_classes=return_h_classes)
 
 
 def fermi(r, radius, width):
@@ -333,11 +504,12 @@ def fermi(r, radius, width):
 
 
 # Precomputed by the fit below (8 starts) for every radius the default table
-# and element fallback produce at offset 0 and edge 0.5 A, keyed by the
+# (its hydrogen sizes included) and element fallback produce at offset 0 and edge 0.5 A, keyed by the
 # radius rounded to 0.001 A. Anything else (an offset, another edge, an
 # element not listed) is fitted live and cached. Regenerate with
 # tools/fit_sphere_table.py if the table, the edge or the fit changes.
 SPHERE_FIT_TABLE = {
+    0.500: ((-19.999999, 0.111931, 0.393750, 6.573147, 13.624943), (4.761699, 0.316851, 0.804438, 4.287167, 5.000000)),
     1.125: ((-0.123690, 0.180846, 20.000000, -19.966887, 0.800576), (1.347682, 0.256293, 5.000000, 4.993344, 0.564052)),
     1.169: ((0.187870, -0.170048, -19.963654, 20.000000, 0.844807), (0.253127, 1.284803, 4.994694, 5.000000, 0.553331)),
     1.210: ((-0.218471, 0.195228, 13.860597, -13.821689, 0.890369), (1.222301, 0.250410, 5.000000, 4.994061, 0.544433)),
@@ -444,14 +616,19 @@ def sphere_kernels(radii, grid_shape, orth_matrix_np, width=EDGE_WIDTH_DEFAULT,
 
     dtype = dtype or torch.float64
     radii = np.asarray(radii, dtype=float)
-    # one fit per distinct radius, gathered back per atom
+    # one fit per distinct radius, gathered back per atom; a radius of exactly
+    # 0 is an atom with no sphere (a hydrogen sized at sigma 0): zero
+    # amplitudes, so it adds exactly nothing to the field
     distinct, inverse = np.unique(radii, return_inverse=True)
-    coeffs = [sphere_coefficients(d, width) for d in distinct]
+    coeffs = [((0.0,) * 5, (1.0,) * 5) if d == 0.0 else sphere_coefficients(d, width)
+              for d in distinct]
     A = np.array([c[0] for c in coeffs])[inverse]
     lam = np.array([c[1] for c in coeffs])[inverse]
     # the sphere's reach: the Fermi tail is below 1% by d + 5 w; the taper
-    # (density_torch's, the same raised cosine) then takes it to zero
-    reach = radii + 5.0 * width
+    # (density_torch's, the same raised cosine) then takes it to zero. A
+    # no-sphere atom reaches nowhere, so compute_density's radius-sorted
+    # chunks give it the shortest offset prefix rather than a full sphere's
+    reach = np.where(radii == 0.0, 0.0, radii + 5.0 * width)
     spacing = np.linalg.norm(np.asarray(orth_matrix_np), axis=0) / np.asarray(grid_shape, dtype=float)
     r_max = float(reach.max()) + taper_width
     # the step counts below are a lower bound only: precompute_element_offsets

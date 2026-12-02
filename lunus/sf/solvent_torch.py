@@ -489,7 +489,7 @@ class SolventModel:
                     overlaps for the spheres, unit-Gaussian overlaps for the
                     atom-presence field. None (default) is the sphere field's
                     fixed level, mask_spheres.sphere_level: 1.0 without
-                    hydrogens, 1.0 + 0.89 h with them for united-atom radii,
+                    hydrogens, 1.0 + 0.75 h with them for united-atom radii,
                     1.0 + 1.17 h for element radii (h the hydrogen fraction
                     set_atoms was told). The atom-presence field and the
                     density have none: an error until calibrate() sets it.
@@ -563,7 +563,8 @@ class SolventModel:
                  "atom_elements", "atom_radii", "last_occupancy",
                  "last_shell_voxels", "_inv_d2_grid", "_inv_d2_key",
                  "_warned_blur", "_kernels", "_kernels_key", "_kernels_orth",
-                 "_n_hydrogens", "atom_by_element", "_h_whole_model")
+                 "_n_hydrogens", "atom_by_element", "_h_whole_model",
+                 "atom_h_classes", "_h_sigmas_custom")
 
     def __init__(self, cutoff=None, taper_width=None, k_sol=K_SOL_DEFAULT,
                  b_sol=B_SOL_DEFAULT, k_overall=1.0, u_aniso=None,
@@ -628,12 +629,14 @@ class SolventModel:
         self._kernels_orth = None
         self._n_hydrogens = None
         self._h_whole_model = False
+        self.atom_h_classes = None
+        self._h_sigmas_custom = False
 
     # ------------------------------------------------------------------
     # the atoms, and what follows from them
 
     def set_atoms(self, elements, atom_names=None, residue_names=None,
-                  residue_ids=None):
+                  residue_ids=None, h_sigmas=None, coordinates=None):
         """Tell the model which atoms the mask is built from, once.
 
         elements: one symbol per atom, in the order the coordinates will
@@ -649,6 +652,18 @@ class SolventModel:
         rule work per residue; without it a single hydrogen anywhere makes
         the whole model explicit-hydrogen (sphere_radii_from_names).
 
+        With names, each explicit hydrogen is typed by the heavy atom it is
+        bonded to and sized by class (mask_spheres.H_SIGMA: polar 1.0 A, C-H
+        2.42 A): by name, which needs residue_ids, then by geometry from
+        coordinates (Cartesian, A, one row per atom, any configuration -- a
+        hydrogen's heavy atom does not change), which is all coordinates are
+        used for (mask_spheres.hydrogen_classes; the classes are kept in
+        atom_h_classes). Without coordinates, hydrogens the names do not
+        type -- on ligands and unusual residues -- keep 2.42 A. h_sigmas
+        overrides the class sizes, for experiments: the fixed level was
+        measured with the defaults, so cutoff=None then raises on a model
+        with hydrogens (calibrate, or give cutoff=).
+
         Plain sequences, so any structure library will do; from cctbx
         scatterer labels, mask_spheres.names_from_cctbx_labels gives the
         three name columns. The kernels are built on first use, for the grid,
@@ -660,7 +675,7 @@ class SolventModel:
         With the atom-presence field, structure_factors_one_config multiplies
         the occupancies by the field's weights itself; a mask_occ= passed
         alongside is taken as already weighted, as it always has been."""
-        from .mask_spheres import bare_element, is_hydrogen, sphere_radii_from_names
+        from .mask_spheres import H_SIGMA, bare_element, is_hydrogen, sphere_radii_from_names
 
         elements = [str(e) for e in elements]
         if (atom_names is None) != (residue_names is None):
@@ -668,13 +683,19 @@ class SolventModel:
                              "united-atom spheres (or neither, for element-radius "
                              "spheres or the atom-presence field)")
         radii = None
+        h_classes = None
         by_element = False
         if self.source_kind in ("auto", "spheres"):
             if atom_names is not None:
-                radii = sphere_radii_from_names(
+                radii, h_classes = sphere_radii_from_names(
                     elements, list(atom_names), list(residue_names),
-                    None if residue_ids is None else list(residue_ids))
+                    None if residue_ids is None else list(residue_ids),
+                    h_sigmas=h_sigmas, coordinates=coordinates,
+                    return_h_classes=True)
             else:
+                if h_sigmas is not None:
+                    raise ValueError("set_atoms: h_sigmas sizes hydrogens typed by "
+                                     "name; pass atom_names and residue_names")
                 # element radii ignore the names, so there are none to pass;
                 # gemmi gives an unknown symbol X's radius rather than failing
                 import gemmi
@@ -699,6 +720,9 @@ class SolventModel:
         self.atom_elements = elements
         self.atom_radii = radii
         self.atom_by_element = by_element
+        self.atom_h_classes = h_classes
+        self._h_sigmas_custom = (h_sigmas is not None
+                                 and any(h_sigmas.get(k, v) != v for k, v in H_SIGMA.items()))
         # counted once here, not per configuration in threshold()
         self._n_hydrogens = sum(is_hydrogen(e) for e in elements)
         # names without residue_ids: one hydrogen anywhere made every residue
@@ -821,6 +845,12 @@ class SolventModel:
                 "residue was typed explicit-hydrogen; the fixed level was "
                 "measured with the per-residue rule. Pass residue_ids to "
                 "set_atoms(), give cutoff=, or calibrate()." % n_h)
+        if self._h_sigmas_custom and n_h and not self.atom_by_element:
+            raise ValueError(
+                "SolventModel(cutoff=None) on the sphere field: the model has %d "
+                "hydrogens and set_atoms() was given h_sigmas other than "
+                "mask_spheres.H_SIGMA, which the fixed level was measured with. "
+                "Give cutoff=, or calibrate()." % n_h)
         level = sphere_level(len(self.atom_elements), n_h,
                              by_element=self.atom_by_element)
         if self.effective_mask_blur(kind) != 0.0:
