@@ -256,7 +256,7 @@ aliases.
 # the model
 scaled_amplitudes(F_calc, inv_d2, s_cart, log_k, u_params, aniso)   # was _scaled_amplitudes
 inner_f_calc(F_protein, F_mask, inv_d2, k_sol, b_sol)                 # was _f_calc
-optimal_log_k(F_obs, model_amplitudes)                                # closed-form overall scale
+optimal_log_k(F_obs, model_amplitudes, keep=None)                    # closed-form overall scale
 r_factor(F_obs, F_model)
 
 # bins
@@ -290,7 +290,7 @@ shell_rows(d, F_obs, model_no_solvent, model_solvent, work, free,
 class BraggScaler:
     """Scale state for one reflection list. Build once; call per evaluation."""
 
-    def __init__(self, hkl, orth_matrix, F_obs, work, *, bins="log",
+    def __init__(self, hkl, orth_matrix, F_obs, work, *, free=None, bins="log",
                  solvent_bins="auto", aniso=False, fit_solvent=True, d=None,
                  device="cpu", dtype=torch.float64)
     def fit(self, F_protein, F_mask=None, *, warm=False, log=None) -> dict
@@ -306,8 +306,12 @@ class BraggScaler:
 Notes on the signature:
 
 - **Constructor arguments** are fixed per reflection list: `hkl`, `orth_matrix`,
-  `F_obs` and `work` (a boolean mask; `~work` is the free set). From them the
-  constructor computes s, s² and the bins, once.
+  `F_obs` and `work` (a boolean mask). From them the constructor computes s,
+  s² and the bins, once.
+  - `free`, optional, is the boolean mask R-free is computed on; the default
+    is `~work`. Passing it holds reflections out of both sets (outliers, say):
+    they keep a bin and `apply` scales them, but they move no parameter and
+    enter neither R. It may not overlap `work`.
   - `bins` takes the tool's `--scale-bins` values: `"log"` (default), N
     equal-count bins, or 0 for one scale.
   - `solvent_bins="auto"` means a per-bin k_mask with log bins and the
@@ -318,7 +322,10 @@ Notes on the signature:
     The default is 1/√s² from `hkl` and `orth_matrix`.
 - **`fit`** runs `fit_scales` on the inputs: the single-scale fit (scan,
   LBFGS), then with bins the bin fit from it (`init=`), as the tool's run
-  does. It sets the state and returns the binned fit's dict.
+  does. It sets the state and returns the binned fit's dict. It casts
+  `F_protein` and `F_mask` to the scaler's precision first, so a float32
+  forward model can call it directly; `refit` and `apply` take either
+  precision as given.
   - `warm=True` skips the scan and runs the single-scale LBFGS from the
     current single-scale values, then the bins and the per-bin solvent. The
     first draft asked for a narrow scan around the current (k_sol, b_sol). This
@@ -329,7 +336,9 @@ Notes on the signature:
 - **`refit`**, with `F_protein`, `F_mask` the per-evaluation inputs:
   - `what="bins"` is the closed-form bin (or single) scale with everything
     else held. It is the only thing meant to run every step: one reduction
-    per bin, under `no_grad`.
+    per bin, under `no_grad`. A bin with nothing to fit (no work reflections,
+    or model amplitudes all zero or not finite, where the closed form is 0/0)
+    keeps its scale, as does the single scale on an all-zero model.
   - `what="solvent"` refits the solvent scale with the bin scales:
     - per bin: the bounded per-bin solve, the curve rule, the bin scales in
       closed form;
@@ -346,7 +355,8 @@ Notes on the signature:
   differentiable `model_structure_factors`: synthetic data for an MTZ come
   from it.
 - **`F_mask=None` with `fit_solvent=False`** is the no-solvent model.
-- **The free set** is never used in `fit` or `refit`. `r_factors` reports both.
+- **The free set** is never used in `fit` or `refit`. `r_factors` reports both,
+  each over its own mask; a reflection in neither is in neither R.
 - **`state_dict()`** holds:
   - the bins;
   - log_k (single or per bin);
