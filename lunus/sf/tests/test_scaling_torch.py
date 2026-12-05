@@ -11,7 +11,11 @@ What is pinned here:
     scales (it equals an optimizer's), and the gradient through apply() after
     it is the gradient of the profiled loss (finite differences).
   * The free set never moves a fitted parameter, and the bins are assigned on
-    the whole list.
+    the whole list. An explicit free set leaves reflections in neither set
+    (outliers) out of both R and every fitted parameter.
+  * A bin, or the single scale, with nothing to fit (no work reflections, or
+    model amplitudes all zero) keeps its scale on refit rather than going nan.
+  * fit() casts complex64 input to the scaler's precision.
   * fit(warm=True) after a small change lands in the cold fit's basin.
   * return_parts: the three terms reassemble to the default F_total, in a
     single cell and a folded supercell, and through structure_factors_batch.
@@ -281,6 +285,60 @@ def test_bins_are_assigned_on_the_whole_list():
                            scaler_for(all_work, bins=spec).bins)
 
 
+def test_an_explicit_free_set_leaves_outliers_out_of_both_r_factors():
+    """Reflections in neither work nor free (outliers, say) move no fitted
+    parameter and enter neither R; they still get a bin and a finite model
+    amplitude. R-work and R-free are r_factor over exactly the two sets."""
+    data = synthetic(seed=5)
+    work0 = data["work"]
+    free = ~work0
+    outliers = torch.nonzero(work0).flatten()[::40]
+    work = work0.clone()
+    work[outliers] = False
+    clean = dict(data, work=work)
+    F_obs = data["F_obs"].clone()
+    F_obs[outliers] *= 10.0
+    corrupt = dict(clean, F_obs=F_obs)
+
+    states, r = [], []
+    for d in (clean, corrupt):
+        sc = scaler_for(d, free=free)
+        sc.fit(data["Fp"], data["Fm"])
+        F = sc.apply(data["Fp"], data["Fm"])
+        states.append(sc.state_dict()["state"])
+        r.append(sc.r_factors(F))
+        assert bool(torch.isfinite(F[outliers]).all())
+    for key in ("log_k_bins", "k_mask_bins", "k_sol", "b_sol"):
+        assert torch.equal(states[0][key], states[1][key]), key
+    for u0, u1 in zip(states[0]["u_params"], states[1]["u_params"]):
+        assert torch.equal(u0, u1)
+    assert r[0] == r[1]
+    r_work, r_free = r[1]
+    assert r_work == scaling.r_factor(F_obs[work], F[work])
+    assert r_free == scaling.r_factor(F_obs[free], F[free])
+    # the outliers, had they been counted as free, would have moved R-free
+    assert scaling.r_factor(F_obs[~work], F[~work]) > r_free + 0.1
+
+
+def test_the_default_free_set_is_every_non_work_reflection_and_bad_masks_raise():
+    """free=None and free=~work are the same scaler; a free set that
+    overlaps work, or covers other reflections, is refused."""
+    data = synthetic(seed=6)
+    work = data["work"]
+    r = []
+    for kw in ({}, {"free": ~work}):
+        sc = scaler_for(data, **kw)
+        sc.fit(data["Fp"], data["Fm"])
+        r.append(sc.r_factors(sc.apply(data["Fp"], data["Fm"])))
+    assert r[0] == r[1]
+    overlap = ~work
+    overlap[torch.nonzero(work).flatten()[0]] = True
+    with pytest.raises(ValueError, match="overlap"):
+        scaler_for(data, free=overlap)
+    with pytest.raises(ValueError, match="same reflections"):
+        scaler_for(data, free=(~work)[:-1])
+
+
 # ----------------------------------------------------------- warm start
 
 @pytest.mark.parametrize("bins", ["log", 0])
@@ -371,6 +429,59 @@ def test_a_bin_without_work_reflections_keeps_its_scale():
     assert bool(torch.isfinite(sc.apply(data["Fp"], data["Fm"])).all())
 
 
+def test_a_bin_with_zero_model_amplitude_keeps_its_scale():
+    """A populated bin whose model amplitudes are all zero has no
+    closed-form scale (0/0): the refit leaves it where it was, as for an
+    empty bin, rather than setting it to nan, and the model stays finite."""
+    data = synthetic(seed=11)
+    sc = scaler_for(data, bins=20, solvent_bins=False)
+    sc.fit(data["Fp"], data["Fm"])
+    sc.state["log_k_bins"] = sc.state["log_k_bins"] + 0.1
+    lk7 = float(sc.state["log_k_bins"][7])
+    in7 = sc.bins == 7
+    assert bool((in7 & data["work"]).any())
+    Fp, Fm = data["Fp"].clone(), data["Fm"].clone()
+    Fp[in7] = 0
+    Fm[in7] = 0
+    sc.refit(Fp, Fm)
+    assert float(sc.state["log_k_bins"][7]) == lk7
+    assert bool(torch.isfinite(sc.state["log_k_bins"]).all())
+    assert bool(torch.isfinite(sc.apply(Fp, Fm)).all())
+
+
+def test_a_solvent_refit_keeps_the_scale_of_a_bin_with_zero_model_amplitude():
+    """refit("solvent") with per-bin solvent ends in the bin scales' closed
+    form, which is 0/0 in a bin whose model amplitudes are all zero: that bin
+    keeps its scale there too, so a nan is not left for refit("bins") to
+    keep."""
+    data = synthetic(seed=11)
+    sc = scaler_for(data, bins=20, solvent_bins=True)
+    sc.fit(data["Fp"], data["Fm"])
+    lk7 = float(sc.state["log_k_bins"][7])
+    in7 = sc.bins == 7
+    assert bool((in7 & data["work"]).any())
+    Fp, Fm = data["Fp"].clone(), data["Fm"].clone()
+    Fp[in7] = 0
+    Fm[in7] = 0
+    sc.refit(Fp, Fm, what="solvent")
+    assert float(sc.state["log_k_bins"][7]) == lk7
+    assert bool(torch.isfinite(sc.state["log_k_bins"]).all())
+    assert bool(torch.isfinite(sc.apply(Fp, Fm)).all())
+
+
+def test_a_single_scale_refit_on_zero_amplitudes_keeps_its_scale():
+    """One scale, every model amplitude zero: no closed-form scale, so
+    refit keeps the one in force rather than setting it to nan."""
+    data = synthetic(seed=12)
+    sc = scaler_for(data, bins=0)
+    sc.fit(data["Fp"], data["Fm"])
+    log_k = sc.state["log_k"].clone()
+    zero = torch.zeros_like(data["Fp"])
+    sc.refit(zero, zero)
+    assert torch.equal(sc.state["log_k"], log_k)
+    assert bool(torch.isfinite(sc.apply(zero, zero)).all())
+
+
 def test_load_state_dict_takes_this_scalers_dtype_and_refuses_other_settings():
     data64 = synthetic(seed=12)
     sc = scaler_for(data64, aniso=True)
@@ -459,6 +570,32 @@ def test_float32_gives_the_float64_r_closely(bins):
         r[dtype] = sc.r_factors(sc.apply(data["Fp"], data["Fm"]))
     assert abs(r[torch.float32][0] - r[torch.float64][0]) < 2e-4
     assert abs(r[torch.float32][1] - r[torch.float64][1]) < 2e-4
+
+
+@pytest.mark.parametrize("bins", ["log", 0])
+@pytest.mark.parametrize("with_mask", [True, False])
+def test_fit_casts_single_precision_input(with_mask, bins):
+    """A float64 scaler fits complex64 F_protein / F_mask as it fits
+    complex128: fit() casts its inputs to the scaler's precision, and the
+    fitted state is float64. Without the cast, the no-mask scan raised
+    (float32 amplitudes against the float64 F_obs in a matmul). The inputs
+    differ by float32 rounding only: measured 2026-12-03, R moves by at most
+    1.3e-9 (R-free, per-bin solvent, log bins), so 1e-7 is a wide margin
+    that a fit in the wrong precision would still fail."""
+    data = synthetic(seed=9)
+    kw = dict(bins=bins) if with_mask else dict(bins=bins, fit_solvent=False)
+    r = {}
+    for cdtype in (torch.complex128, torch.complex64):
+        Fp = data["Fp"].to(cdtype)
+        Fm = data["Fm"].to(cdtype) if with_mask else None
+        sc = scaler_for(data, **kw)
+        state = sc.fit(Fp, Fm)
+        for v in list(state.values()) + list(state["u_params"]):
+            if torch.is_tensor(v) and v.is_floating_point():
+                assert v.dtype == torch.float64
+        r[cdtype] = sc.r_factors(sc.apply(data["Fp"], data["Fm"] if with_mask else None))
+    assert abs(r[torch.complex64][0] - r[torch.complex128][0]) < 1e-7
+    assert abs(r[torch.complex64][1] - r[torch.complex128][1]) < 1e-7
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="no CUDA device")

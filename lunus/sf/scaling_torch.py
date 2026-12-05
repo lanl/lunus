@@ -81,16 +81,25 @@ def inner_f_calc(F_protein, F_mask, inv_d2, k_sol, b_sol):
     return F_protein + weight.to(F_protein.dtype) * F_mask
 
 
-def optimal_log_k(F_obs, model_amplitudes):
+def optimal_log_k(F_obs, model_amplitudes, keep=None):
     """The overall scale that minimises sum (Fo - k*g)^2, in closed form.
 
     Solved rather than refined because it is exactly linear, which keeps it out
     of the search and makes the coarse scan below a scan over two parameters
     instead of four.
+
+    keep: a log scale to return instead where sum g^2 is not positive (no
+    reflections, model amplitudes all zero, or a non-finite amplitude), where
+    the closed form is 0/0 or nan;
+    None returns that nan. torch.where, not an if, so no host sync; the
+    result is in keep's dtype.
     """
     num = (F_obs * model_amplitudes).sum()
     den = (model_amplitudes * model_amplitudes).sum()
-    return torch.log(torch.clamp(num / den, min=1e-12))
+    log_k = torch.log(torch.clamp(num / den, min=1e-12))
+    if keep is None:
+        return log_k
+    return torch.where(den > 0, log_k, keep).to(keep.dtype)
 
 
 def r_factor(F_obs, F_model):
@@ -793,7 +802,12 @@ def _fit_solvent_bins(Fo, Fp, Fm, s2, s, b, n_bins, log_k_bins, u_params, aniso,
         F_c = Fp + km[b].to(Fp.dtype) * Fm
         zero = torch.zeros((), dtype=dtype, device=device)
         g = scaled_amplitudes(F_c, s2, s, zero, u, aniso)
-        lk = torch.stack([optimal_log_k(Fo[sel], g[sel]) if bool(sel.any())
+        # A bin whose model amplitudes are all zero (or not finite) has no
+        # closed form (0/0) and keeps its scale, as one with no work
+        # reflections does. Its k_mask above is not kept: the bounded solve
+        # picks it from a residual flat in k, and the curve rule carries
+        # that into the neighbours.
+        lk = torch.stack([optimal_log_k(Fo[sel], g[sel], keep=lk[i]) if bool(sel.any())
                           else lk[i] for i, sel in enumerate(in_bin)])
     return km, lk
 
@@ -936,8 +950,12 @@ class BraggScaler:
 
     hkl (n,3) integer indices and orth_matrix (3,3, Cartesian = orth @ frac)
     give s = Mstar h and s^2 = 1/d^2. F_obs (n,) amplitudes; work (n,) bool,
-    True for the reflections the scales are fitted on -- the rest are the free
-    set, which fit and refit never read.
+    True for the reflections the scales are fitted on, the only ones fit and
+    refit read. free (n,) bool, the reflections R-free is computed on;
+    default every reflection not in work. Pass it to hold some reflections
+    out of both sets (outliers, say): they still have a bin and are scaled by
+    apply() like the rest, but move no parameter and enter neither R. It may
+    not overlap work.
 
     bins: "log" (default: mmtbx's log bins, log_resolution_bins), N for N
     equal-count bins, or 0 for one overall scale. solvent_bins: "auto"
@@ -956,11 +974,13 @@ class BraggScaler:
     gradient of the profiled loss when the refit parameters are at a
     stationary point (refit("bins") always is).
 
-    Inputs are moved to `device` and real tensors to `dtype`; F_protein and
-    F_mask passed later must be on the same device (complex, any precision).
+    Inputs are moved to `device` and real tensors to `dtype`. F_protein and
+    F_mask passed later must be on the same device. fit() casts them to the
+    complex type of `dtype`; refit() and apply() take either precision as
+    given (apply() stays differentiable in what it was passed).
     """
 
-    def __init__(self, hkl, orth_matrix, F_obs, work, *, bins="log",
+    def __init__(self, hkl, orth_matrix, F_obs, work, *, free=None, bins="log",
                  solvent_bins="auto", aniso=False, fit_solvent=True, d=None,
                  device="cpu", dtype=torch.float64):
         # numbers.Integral so a numpy integer passes; bool excluded, since
@@ -985,7 +1005,15 @@ class BraggScaler:
             raise ValueError("hkl, F_obs and work must cover the same reflections")
         if int(self.work.sum()) == 0:
             raise ValueError("no work reflections to fit on")
-        self.free = ~self.work
+        if free is None:
+            self.free = ~self.work
+        else:
+            self.free = torch.as_tensor(free, dtype=torch.bool, device=self.device)
+            if self.free.shape != self.work.shape:
+                raise ValueError("free must cover the same reflections as F_obs and work")
+            if bool((self.free & self.work).any()):
+                raise ValueError("free and work overlap: a reflection cannot be "
+                                 "both fitted on and held out")
         # The bins from float64 on the CPU whatever dtype and device the
         # scaler runs in: reflections at equal or nearly equal s^2 are common,
         # and float32 rounding (or a CUDA sort) orders them differently, which
@@ -1045,9 +1073,16 @@ class BraggScaler:
         single-scale values (refine_single_scale), so the fit stays in the
         basin the previous fit found. With bins those are the last fit()'s
         single-scale values: refit() moves the binned model, not them.
-        log: a stream for fit_scales' progress lines; None is silent."""
+        log: a stream for fit_scales' progress lines; None is silent.
+
+        F_protein and F_mask are cast to the scaler's precision: the scan and
+        the LBFGS combine them with the real tensors held in `dtype`, and
+        mixed precisions there either raise (a float32 matmul against
+        float64) or fit in a precision nobody chose."""
         F_protein, F_mask = self._inputs(F_protein, F_mask)
-        F_protein, F_mask = F_protein.detach(), None if F_mask is None else F_mask.detach()
+        cdtype = torch.complex128 if self.dtype == torch.float64 else torch.complex64
+        F_protein = F_protein.detach().to(cdtype)
+        F_mask = None if F_mask is None else F_mask.detach().to(cdtype)
         out = log if log is not None else io.StringIO()
         args = (self.F_obs, F_protein, F_mask, self.inv_d2, self.s_cart, self.work)
         if warm:
@@ -1076,7 +1111,13 @@ class BraggScaler:
           form, everything else held. Exactly linear, so this is the
           parameters' least-squares optimum, a stationary point, and the
           gradient through apply() afterwards is the exact gradient of the
-          profiled loss. The one meant for every step.
+          profiled loss. The one meant for every step. A bin with nothing to
+          fit -- no work reflections, or model amplitudes all zero or not
+          finite -- has no optimum (0/0) and keeps its scale; so does the
+          single scale when every model amplitude on the work set is zero.
+          In "solvent" such a bin keeps its bin scale too, but not its
+          per-bin k_mask, which the solve picks from a residual flat in k
+          and the curve rule smooths into its neighbours.
         "solvent": the solvent scale and the bin scales. Per-bin solvent: the
           bounded per-bin solve, mmtbx's curve rule, then the bin scales in
           closed form (as the end of fit_scales; a bin with no work
@@ -1138,18 +1179,24 @@ class BraggScaler:
             zero = torch.zeros((), dtype=s2.dtype, device=s2.device)
             g = scaled_amplitudes(self._f_c_work(st, Fp, Fm, s2), s2, s, zero,
                                   st["u_params"], st["aniso"])
+            # Where sum g^2 is not positive -- a bin with no work reflections,
+            # or one whose model amplitudes are all zero (or one not finite:
+            # apply() is still nan there, but the state is not poisoned) --
+            # the closed form is 0/0,
+            # undefined, so the scale in force is kept: the only finite
+            # choice. torch.where, not an if, so that there is no host sync
+            # on the path meant for every step; the nan in the branch not
+            # taken goes nowhere (no_grad).
             if b is None:
-                st["log_k"] = optimal_log_k(Fo, g)
+                st["log_k"] = optimal_log_k(Fo, g, keep=st["log_k"])
             else:
                 # optimal_log_k per bin, all bins in one pass: no Python loop
-                # and no host sync per bin on the path meant for every step.
-                # A bin with no work reflections keeps its scale.
+                # and no host sync per bin.
                 old = st["log_k_bins"]
                 num = torch.zeros_like(old).index_add_(0, b, (Fo * g).to(old.dtype))
                 den = torch.zeros_like(old).index_add_(0, b, (g * g).to(old.dtype))
-                n_in = torch.bincount(b, minlength=len(old))
                 st["log_k_bins"] = torch.where(
-                    n_in > 0, torch.log(torch.clamp(num / den, min=1e-12)), old)
+                    den > 0, torch.log(torch.clamp(num / den, min=1e-12)), old)
         return st
 
     def _refit_solvent(self, st, Fo, Fp, Fm, s2, s, b, refit_aniso):
@@ -1242,8 +1289,9 @@ class BraggScaler:
         return model_scale(st, self.inv_d2, self.s_cart).to(F_c.dtype) * F_c
 
     def r_factors(self, F_model):
-        """(R-work, R-free) of |F_model| against F_obs; R-free is nan with no
-        free reflections."""
+        """(R-work, R-free) of |F_model| against F_obs, over the work and the
+        free set; R-free is nan with no free reflections. A reflection in
+        neither set (see free in the class docstring) enters neither."""
         Fm = F_model.detach().abs() if torch.is_complex(F_model) else F_model.detach()
         r_work = r_factor(self.F_obs[self.work], Fm[self.work])
         r_free = (r_factor(self.F_obs[self.free], Fm[self.free])
